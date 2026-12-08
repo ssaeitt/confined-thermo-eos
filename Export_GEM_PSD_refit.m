@@ -1,4 +1,9 @@
+function Export_GEM_PSD_refit(detectFrac)
 %% EXPORT_GEM_PSD_REFIT  PSD-consistent EF2 rock offset, then the GEM ladder (item 3, case B)
+%
+% Export_GEM_PSD_refit()      detection fraction 0.05, writes results/gem_psd_refit/
+% Export_GEM_PSD_refit(0.02)  writes results/gem_psd_refit_f02/  (and 0.10 -> _f10)
+% Each call is independent, so two MATLAB sessions can run two fractions at once.
 %
 % jL3 fits the EF2 rock offset alpha_EF2 with the whole core at one radius, 54 nm.
 % Split into its pore-size distribution (Nazari Moghadam: normal, mean 54 nm, sd 21 nm),
@@ -16,7 +21,7 @@
 % Writes results/gem_psd_refit/ : refit.csv, dewpoints.csv, one include per radius
 % ([r, bulk]), C1-nC8_GEM_EOS_all.inc and the CCEs, as Export_GEM_PSD.m.
 
-clear; clc;
+if nargin < 1 || isempty(detectFrac), detectFrac = 0.05; end
 scriptDir = fileparts(mfilename('fullpath'));
 if isempty(scriptDir), scriptDir = pwd; end
 addpath(fullfile(scriptDir, "src"));
@@ -27,12 +32,15 @@ cfg.rock    = "EF2";
 cfg.T_C     = 20;
 cfg.z       = [0.923; 0.077];
 cfg.psd     = struct('mu_nm', 54, 'sd_nm', 21);          % Nazari Moghadam, Table 3.3
-cfg.detectFrac = 0.05;
+cfg.detectFrac = detectFrac;
 cfg.Pmeas_psia = [4196, 4208, 4220];                     % F7 on EF2, 500 psi net stress (lo, mid, hi)
 cfg.r_nm    = [10 12.5 15 17.5 20 25 30 38 45 49 54 75 100 150];
 cfg.gemVc   = struct('C1', 0.0986, 'nC8', 0.492);
 cfg.cceP_psi = (6500:-25:1000).';
 cfg.dir     = fullfile(scriptDir, "results", "gem_psd_refit");
+if abs(cfg.detectFrac - 0.05) > 1e-12
+    cfg.dir = cfg.dir + sprintf("_f%02d", round(100 * cfg.detectFrac));
+end
 
 psi = entities.DewPointDataset.psi2Pa;
 if ~isfile(cfg.mixtureFile), error('psdB:NoWorkbook', 'Workbook not found: %s', cfg.mixtureFile); end
@@ -67,7 +75,12 @@ fit = table('Size', [0 5], 'VariableTypes', repmat({'double'}, 1, 5), ...
             'VariableNames', {'Pmeas_psia', 'factor', 'dAlpha', 'Pdew_rdet_psia', 'Pdew_54nm_psia'});
 for Pm = cfg.Pmeas_psia
     g = @(lf) pdewAt(exp(lf), r_det, Pm) - Pm;           % search in ln f: alpha shift
-    lf = fzero(g, [-3, 0]);                               % smaller |TIP| -> lower dew point
+    % bracket in ln f: start near the 5% fit and step until the sign changes. Large f at small
+    % radii can stop the dew-point solver converging (NaN), so the bracket stays tight.
+    lo = -0.82;  hi = -0.82;
+    while g(lo) > 0, lo = lo - 0.25; end
+    while g(hi) < 0, hi = hi + 0.1; end
+    lf = fzero(g, [lo, hi]);                              % smaller |TIP| -> lower dew point
     f = exp(lf);
     fit(end+1, :) = {Pm, f, lf, pdewAt(f, r_det, Pm), pdewAt(f, 54, Pm)}; %#ok<AGROW>
     fprintf('target %.0f psia: f = %.4f (d alpha = %+.4f), Pdew(54 nm) = %.1f psia\n', Pm, f, lf, fit.Pdew_54nm_psia(end));
@@ -104,6 +117,7 @@ end
 thermo.EquivalentPR.writeGEM([allSets, bulkSet], fullfile(cfg.dir, "C1-nC8_GEM_EOS_B_all.inc"), 'VcOverride', cfg.gemVc);
 writetable(dew, fullfile(cfg.dir, "dewpoints.csv"));
 fprintf('\nWritten: %s\n', cfg.dir);
+end
 
 function P = pdewLocal(eos, sat, K0, f, r_nm, Pg, T, z, psi)
     % eos is a handle: the scaled TIP matrix stays set after the call
